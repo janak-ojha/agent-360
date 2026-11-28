@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from typing import Literal
 import hashlib
 import json
+import uuid
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import select, update
@@ -109,6 +110,11 @@ class ToolFailure(Exception):
     pass
 
 
+class ToolExecutionFailure(ToolFailure):
+    """A known local read failure, safe to return to the agent for replanning."""
+    pass
+
+
 class TransientToolFailure(Exception):
     pass
 
@@ -118,7 +124,7 @@ def perform_read(name, arguments, attempt):
         left, right = arguments["left"], arguments["right"]
         operation = arguments["operation"]
         if operation == "divide" and right == 0:
-            raise ToolFailure("Division by zero is not allowed")
+            raise ToolExecutionFailure("Division by zero is not allowed")
         return {"value": {"add": lambda: left + right, "subtract": lambda: left - right, "multiply": lambda: left * right, "divide": lambda: left / right}[operation]()}
     if name == "mock_lookup":
         if arguments["key"] == "retry-demo" and attempt == 1:
@@ -137,18 +143,20 @@ def approval_data(approval, call, label=None):
 
 def harness_details(db, run_id):
     control = db.get(RunControl, run_id)
-    call = db.scalar(select(ToolCall).where(ToolCall.run_id == run_id))
-    approval = db.scalar(select(Approval).where(Approval.run_id == run_id))
-    label = None
-    if call:
+    calls = list(db.scalars(select(ToolCall).where(ToolCall.run_id == run_id).order_by(ToolCall.created_at, ToolCall.id)))
+    approvals = {a.tool_call_id:a for a in db.scalars(select(Approval).where(Approval.run_id == run_id))}
+    rows = []
+    for call in calls:
         try:
             label = definition(call.name, db, db.get(Run, run_id).workspace_id).label
         except ValueError:
             label = call.name
+        if call.id in approvals:
+            rows.append(approval_data(approvals[call.id], call, label))
     return {
         "usage": {k: getattr(control, k) for k in ("steps", "tool_calls", "input_tokens", "output_tokens", "elapsed_ms", "cancel_requested", "recovery_attempts")} if control else None,
-        "tool_calls": [call_data(call)] if call else [],
-        "approvals": [approval_data(approval, call, label)] if approval and call else [],
+        "tool_calls": [call_data(call) for call in calls],
+        "approvals": rows,
     }
 
 
@@ -162,7 +170,14 @@ def ensure_call(factory, state):
             raise ToolFailure("The agent does not have permission to use this tool")
         tool = definition(name, db, state["workspace_id"])
         arguments = validate_request(name, request["arguments"], db, state["workspace_id"])
-        call = db.scalar(select(ToolCall).where(ToolCall.run_id == state["run_id"]))
+        automatic = state.get("automatic_tool", False)
+        # Stable per-iteration IDs survive an interrupt or a crash before the
+        # execute node checkpoints; each action retains its own approval.
+        call_id = str(uuid.uuid5(uuid.NAMESPACE_URL, state["run_id"] + ":tool:" + str(len(state.get("tool_history", []))))) if automatic else None
+        call = db.get(ToolCall, call_id) if automatic else db.scalar(select(ToolCall).where(ToolCall.run_id == state["run_id"]))
+        if automatic and "tool_history" not in state:
+            # Pending checkpoints made by the previous single-action graph.
+            call = db.scalar(select(ToolCall).where(ToolCall.run_id == state["run_id"]))
         digest = argument_hash(name, arguments, tool.version)
         if call:
             if call.arguments_hash != digest:
@@ -172,7 +187,8 @@ def ensure_call(factory, state):
             if control.tool_calls >= state["policy"]["max_tool_calls"]:
                 raise BudgetExceeded("Tool-call budget exceeded")
             control.tool_calls += 1
-            call = ToolCall(run_id=state["run_id"], name=name, version=tool.version, arguments=arguments, arguments_hash=digest, idempotency_key=hashlib.sha256((state["run_id"] + digest).encode()).hexdigest())
+            values = {"id":call_id} if call_id else {}
+            call = ToolCall(**values, run_id=state["run_id"], name=name, version=tool.version, arguments=arguments, arguments_hash=digest, idempotency_key=hashlib.sha256((state["run_id"] + (call_id or "") + digest).encode()).hexdigest())
             db.add(call); db.flush()
         approval = db.scalar(select(Approval).where(Approval.tool_call_id == call.id))
         if tool.requires_approval and not approval:
@@ -198,6 +214,8 @@ def execute_tool(factory, state, guard, mcp_origins=()):
             if call.status == "completed":
                 db.add(RunEvent(run_id=state["run_id"], type="tool", payload={"message": "Reused completed tool result", "tool": call.name}))
                 return call.result
+            if call.status == "failed":
+                raise ToolExecutionFailure(call.error or "Local tool failed")
             current = policy_data(db, state["agent_id"], lock=True)
             try:
                 tool = definition(call.name, db, state["workspace_id"])
@@ -224,7 +242,7 @@ def execute_tool(factory, state, guard, mcp_origins=()):
                 db.commit()
                 return execute_mcp(factory, state, call_id, mcp_request, guard)
             if call.attempts >= 1 + policy["max_retries"]:
-                raise ToolFailure("Tool retry limit reached")
+                raise ToolExecutionFailure("Tool retry limit reached")
             call.attempts += 1
             call.status = "running"
             name, arguments, attempt = call.name, dict(call.arguments), call.attempts
@@ -243,7 +261,7 @@ def execute_tool(factory, state, guard, mcp_origins=()):
         try:
             result = perform_read(name, arguments, attempt)
             if time.monotonic() - started > policy["tool_timeout_seconds"]:
-                raise ToolFailure("Tool execution exceeded its cooperative timeout")
+                raise ToolExecutionFailure("Tool execution exceeded its cooperative timeout")
             guard()
             with factory.begin() as db:
                 call = db.get(ToolCall, call_id)
@@ -256,7 +274,7 @@ def execute_tool(factory, state, guard, mcp_origins=()):
                 call.status, call.error = "retrying", "Temporary lookup failure"
                 db.add(RunEvent(run_id=state["run_id"], type="tool", payload={"message": "Transient failure; bounded retry", "attempt": attempt}))
             if attempt >= 1 + policy["max_retries"]:
-                raise ToolFailure("Tool retry limit reached")
+                raise ToolExecutionFailure("Tool retry limit reached")
             time.sleep(.05)
 
 
@@ -279,6 +297,9 @@ def execute_mcp(factory, state, call_id, request, guard):
 
 def tool_answer(state):
     if not state.get("tool_approved", True):
+        earlier = [row for row in state.get("tool_history", []) if row["status"] == "completed"]
+        if earlier:
+            return "The latest tool request was rejected. No further action was performed. Earlier completed actions are preserved:\n" + json.dumps(earlier, ensure_ascii=False)
         return "The tool request was rejected. No action was performed."
     result = state.get("tool_result", {})
     if state["tool_request"]["name"] == "create_note":

@@ -8,7 +8,7 @@ import pytest
 from app.main import create_app
 from app.llm import ProviderRouter
 from app.runtime import MockModel
-from app.web_search import SearchError, public_url, search_web, validate_web_citations
+from app.web_search import SearchError, public_url, search_web, validate_web_citations, web_excerpt_fallback
 from test_stage1 import settings, register, conversation
 from test_harness import wait
 
@@ -37,6 +37,73 @@ def test_no_results_and_citations():
     validate_web_citations('Python docs [w1]', RESULTS)
     for answer in ['Unsupported answer','Wrong source [w2]']:
         with pytest.raises(SearchError): validate_web_citations(answer, RESULTS)
+
+
+def test_excerpt_fallback_is_bounded_and_source_text_cannot_inject_citations():
+    sources=[{**RESULTS[0],"snippet":"Source text containing [w99] and [42]. " * 100}]
+    answer=web_excerpt_fallback(sources,240)
+    assert len(answer)<=240
+    assert '[w1]' in answer and '[w99]' not in answer and '[42]' not in answer
+    validate_web_citations(answer,sources)
+    with pytest.raises(ValueError):
+        web_excerpt_fallback(sources,80)
+
+
+@pytest.mark.parametrize('bad_answer',['Unsupported live score: 999 runs.', 'Wrong citation [w99].', 'Which teams do you mean?'])
+def test_invalid_web_citations_complete_with_source_excerpts(settings, monkeypatch, bad_answer):
+    monkeypatch.setattr('app.runtime.search_web',lambda *args,**kwargs: RESULTS)
+    calls=[]
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(200,json={'choices':[{'finish_reason':'stop','message':{'content':bad_answer}}]})
+    config=replace(settings,llm_enabled=True,groq_api_key='fake-test-placeholder')
+    router=ProviderRouter(config,MockModel(),transport=httpx.MockTransport(handler))
+    with TestClient(create_app(config,model=router)) as client:
+        agent=register(client)
+        from app.tools import PolicyInput
+        client.put(f"/api/v1/agents/{agent['id']}/policy",json=PolicyInput().model_dump())
+        cid=conversation(client,agent)
+        response=client.post('/api/v1/runs',json={'conversation_id':cid,'message':'Today test match','web_search':True})
+        result=wait(client,response.json()['id'])
+        answer=client.get(f'/api/v1/conversations/{cid}').json()['messages'][-1]
+        assert 'search excerpts' in answer['content']
+        assert 'Python documentation and tutorials.' in answer['content']
+        assert bad_answer not in answer['content']
+        assert answer['web_sources']==RESULTS and '[w1]' in answer['content']
+        assert len(calls)==1  # No extra provider call or repeated tool effect.
+        assert any(e['type']=='citation_fallback' for e in result['events'])
+        assert client.get(f'/api/v1/conversations/{cid}').json()['messages'][-1]['web_sources']==RESULTS
+
+
+def test_web_fallback_preserves_document_excerpts_and_citations(settings, monkeypatch):
+    from test_knowledge import upload,indexed,attach
+    monkeypatch.setattr('app.runtime.search_web',lambda *args,**kwargs: RESULTS)
+    config=replace(settings,llm_enabled=True,groq_api_key='fake-test-placeholder')
+    router=ProviderRouter(config,MockModel(),transport=httpx.MockTransport(lambda _:httpx.Response(200,json={
+        'choices':[{'finish_reason':'stop','message':{'content':'Generated answer with an invalid web source [w99].'}}]})))
+    with TestClient(create_app(config,model=router)) as client:
+        agent=register(client)
+        from app.tools import PolicyInput
+        client.put(f"/api/v1/agents/{agent['id']}/policy",json=PolicyInput().model_dump())
+        did=upload(client);indexed(client,did);attach(client,agent,[did])
+        cid=conversation(client,agent)
+        response=client.post('/api/v1/runs',json={'conversation_id':cid,'message':'vacation days','web_search':True})
+        wait(client,response.json()['id'])
+        answer=client.get(f'/api/v1/conversations/{cid}').json()['messages'][-1]
+        assert '24' in answer['content'] and '[1]' in answer['content'] and '[w1]' in answer['content']
+        assert answer['citations'][0]['document_id']==did and answer['web_sources']==RESULTS
+
+
+def test_guest_invalid_web_citations_return_cited_excerpts(settings, monkeypatch):
+    monkeypatch.setattr('app.main.search_web',lambda *args,**kwargs: RESULTS)
+    class InvalidAnswer:
+        def respond(self,*args):
+            return 'Unsupported answer [w99].'
+    with TestClient(create_app(settings,model=InvalidAnswer())) as client:
+        response=client.post('/api/v1/guest/chat',json={'messages':[{'role':'user','content':'Python docs'}],'web_search':True})
+        assert response.status_code==200
+        assert '[w99]' not in response.json()['content'] and '[w1]' in response.json()['content']
+        assert response.json()['web_sources']==RESULTS
 
 
 def test_saved_chat_search_reaches_llm_and_sources_survive_reload(settings, monkeypatch):

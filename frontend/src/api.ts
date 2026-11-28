@@ -16,6 +16,7 @@ export type Conversation = {
 export type WebSource = { number: number; title: string; url: string; snippet: string };
 export type ChatFile = {id:string;name:string;media_type:string;size_bytes:number};
 export type Message = {
+  run?: {id:string;status:string;error:string|null};
   files?: ChatFile[];
   web_sources?: WebSource[];
   id: string;

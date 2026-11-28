@@ -114,3 +114,37 @@ test("a historical error event does not close an active recovered stream", async
     { timeout: 15_000 },
   );
 });
+
+test("failed responses remain visible beside the question after reload", async ({page}) => {
+  await register(page,"failed-status");
+  const agent = (await (await page.request.get("/api/v1/agents")).json())[0];
+  const policy = await (await page.request.get(`/api/v1/agents/${agent.id}/policy`)).json();
+  delete policy.version;
+  await page.request.put(`/api/v1/agents/${agent.id}/policy`,{data:{...policy,max_steps:1}});
+  const conversation = await (await page.request.post("/api/v1/conversations",{data:{agent_id:agent.id}})).json();
+  const run = await (await page.request.post("/api/v1/runs",{data:{conversation_id:conversation.id,message:"Explain Nepal"}})).json();
+  await expect.poll(async () => (await (await page.request.get(`/api/v1/runs/${run.id}`)).json()).status).toBe("failed");
+  await page.reload();
+  await page.locator(".conversation-link").filter({hasText:"Explain Nepal"}).click();
+  await expect(page.locator(".message.user").getByRole("alert")).toContainText("Response failed: Execution step budget exceeded");
+  await page.reload();
+  await expect(page.locator(".message.user").getByRole("alert")).toContainText("Response failed:");
+});
+
+test("durable status polling completes a response when the stream emits nothing", async ({page}) => {
+  await page.addInitScript(() => {
+    // Simulate a connection that stays open but loses every SSE event.
+    class SilentStream extends EventTarget {
+      onerror = null;
+      readyState = 1;
+      close() {this.readyState = 2;}
+    }
+    Object.defineProperty(window,"EventSource",{value:SilentStream,configurable:true});
+  });
+  await register(page,"silent-stream");
+  await page.getByLabel("Message your agent").fill("Please explain Nepal in a short paragraph.");
+  await page.getByRole("button",{name:"Send message",exact:true}).click();
+  await expect(page.locator(".message.assistant")).toContainText("local mock mode",{timeout:15000});
+  await expect(page.locator(".chat-agent")).toContainText("Ready when you are");
+  await expect(page.locator(".typing-cursor")).toHaveCount(0);
+});

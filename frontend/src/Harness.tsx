@@ -138,6 +138,7 @@ export function RunActions({ runId }: { runId: string }) {
       {run?.usage && (
         <div className="run-usage">
           <span>{run.usage.steps} steps</span>
+          <span>{run.usage.tool_calls} tool calls</span>
           <span>
             {run.usage.input_tokens + run.usage.output_tokens} estimated tokens
           </span>

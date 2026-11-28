@@ -198,7 +198,7 @@ class RunControl(Base):
 class ToolCall(Base):
     __tablename__ = "tool_calls"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=identifier)
-    run_id: Mapped[str] = mapped_column(ForeignKey("runs.id"), unique=True)
+    run_id: Mapped[str] = mapped_column(ForeignKey("runs.id"), index=True)
     name: Mapped[str] = mapped_column(String(80))
     version: Mapped[int] = mapped_column(Integer, default=1)
     arguments: Mapped[dict] = mapped_column(JSON)
@@ -373,6 +373,8 @@ def make_database(url: str):
             connection.execute("PRAGMA foreign_keys=ON")
             connection.execute("PRAGMA journal_mode=WAL")
     Base.metadata.create_all(engine)
+    from .migrations import allow_multiple_tool_calls
+    allow_multiple_tool_calls(engine, ToolCall.__table__)
     return engine, sessionmaker(engine, expire_on_commit=False)
 
 

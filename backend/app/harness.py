@@ -54,14 +54,19 @@ def finish_run(factory, run_id, status, error=None):
         db.execute(update(Conversation).where(Conversation.id == run.conversation_id, Conversation.active_run_id == run.id).values(active_run_id=None, updated_at=now()))
         if status in {"cancelled", "failed"}:
             db.execute(update(Approval).where(Approval.run_id == run_id, Approval.decision == "pending").values(decision="cancelled" if status == "cancelled" else "invalidated", decided_at=now()))
-        call = db.scalar(select(ToolCall).where(ToolCall.run_id == run_id))
-        if call and call.status == "dispatched":
-            call.status, call.error = "uncertain", "MCP dispatch was interrupted. Reconcile with the service before another action."
-        if call and call.status not in {"completed", "rejected", "dispatched", "uncertain"}:
-            call.status, call.error = status, error
+        for call in db.scalars(select(ToolCall).where(ToolCall.run_id == run_id)):
+            if call.status == "dispatched":
+                call.status, call.error = "uncertain", "MCP dispatch was interrupted. Reconcile with the service before another action."
+            if call.status not in {"completed", "rejected", "dispatched", "uncertain", "failed"}:
+                call.status, call.error = status, error
         db.add(RunEvent(run_id=run_id, type="cancelled" if status == "cancelled" else "error", payload={"status": status, "message": error or "Run cancelled. Completed local actions are preserved."}))
 
 
 def thread_config(run):
     # Per-run checkpoints isolate cancelled interrupts from later conversation turns.
     return {"configurable": {"thread_id": f"{run.workspace_id}:{run.conversation_id}:{run.id}"}, "recursion_limit": 50}
+
+
+def interrupted_approvals(snapshot):
+    return {item.value["approval_id"] for task in snapshot.tasks for item in task.interrupts
+            if isinstance(item.value, dict) and "approval_id" in item.value}

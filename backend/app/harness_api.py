@@ -6,7 +6,7 @@ from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 
 from .database import Agent, AgentPolicy, Approval, Conversation, Message, MockNote, Run, RunControl, RunEvent, ToolCall, now
-from .harness import TERMINAL, finish_run, thread_config
+from .harness import TERMINAL, finish_run, thread_config, interrupted_approvals
 from .runtime import execute_run
 from .tools import PolicyInput, catalog, definition, policy_data
 
@@ -81,7 +81,7 @@ def harness_router(db_session, workspace, current_user, owned):
         if run.status != "waiting_for_approval" or approval.decision != "pending":
             raise HTTPException(409, "This approval is no longer pending")
         snapshot = request.app.state.graph.get_state(thread_config(run))
-        if not any(task.interrupts for task in snapshot.tasks):
+        if approval.id not in interrupted_approvals(snapshot):
             raise HTTPException(409, "No matching checkpoint interruption exists")
         claimed = db.execute(update(Run).where(Run.id == run_id, Run.status == "waiting_for_approval").values(status="queued"))
         if claimed.rowcount != 1:
@@ -120,8 +120,8 @@ def harness_router(db_session, workspace, current_user, owned):
     def resume(run_id: str, request: Request, wid=workspace_dep, db=db_dep):
         run = owned(db, Run, run_id, wid)
         control = db.get(RunControl, run_id)
-        call = db.scalar(select(ToolCall).where(ToolCall.run_id == run_id))
-        if run.status != "failed" or not control or control.cancel_requested or control.recovery_attempts >= 3 or (call and call.status != "completed"):
+        calls = list(db.scalars(select(ToolCall).where(ToolCall.run_id == run_id)))
+        if run.status != "failed" or not control or control.cancel_requested or control.recovery_attempts >= 3 or any(call.status != "completed" for call in calls):
             raise HTTPException(409, "This run cannot be resumed. Submit a new request.")
         snapshot = request.app.state.graph.get_state(thread_config(run))
         if not snapshot.values:

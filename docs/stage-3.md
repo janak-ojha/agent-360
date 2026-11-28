@@ -4,7 +4,7 @@
 
 Agent-360 now supports a reviewed local tool registry, per-agent permissions, typed tool inputs, human approval of local writes, cooperative cancellation, execution budgets, bounded retries, and checkpoint recovery. The stack remains React, FastAPI, and LangGraph. All verified adapters are local and require no credentials or external services.
 
-The separate Tools and controls page and manual local tool forms have been removed. In signed-in chat, Auto/Groq/Gemini choose one permitted tool from natural language and explain its recorded result. Calculator is enabled by default when no saved policy exists; saved policies remain authoritative. Service permissions stay under MCP connections. Policy APIs remain available for administrator integrations and existing clients. The local mock model does not select tools automatically.
+The separate Tools and controls page and manual local tool forms have been removed. In signed-in chat, Auto/Groq/Gemini choose permitted tools from natural language, check recorded results, and continue through a bounded execution loop. Calculator is enabled by default when no saved policy exists; saved policies remain authoritative. Service permissions stay under MCP connections. Policy APIs remain available for administrator integrations and existing clients. The local mock model does not select tools automatically.
 
 | Tool | Input | Behavior | Approval |
 | --- | --- | --- | --- |
@@ -16,7 +16,7 @@ Inputs reject unknown properties, non-finite/out-of-range numbers, unsupported o
 
 ## Graph execution
 
-Plain chat follows load context, permitted-tool selection when enabled, model, and save response. Selection uses a bounded JSON response through the existing provider router, followed by server-side name/schema/permission validation; it does not enable provider-hosted tools. Invalid decisions fail without executing an action. A selected action uses the same durable authorization/execution nodes as an explicit request, then a second model call explains the result. Rejection skips execution and returns a fixed rejection message. Planning output is charged to the shared budget and is not shown as an assistant message. One tool action per message is supported, with no database migration or autonomous multi-action loop. Document questions add retrieval. A structured tool request follows load context, authorization, tool execution if permitted, local result formatting, and save response. Rejected tool requests skip execution and return a rejection message.
+Plain chat follows load context, permitted-tool selection when enabled, model, and save response. Each selection uses a bounded JSON response through the existing provider router, followed by server-side name/schema/permission validation; it does not enable provider-hosted tools. Invalid decisions fail without executing an action. A selected action uses the same durable authorization/execution nodes as an explicit request, then returns to selection with the recorded result to decide the next step. Rejection skips execution and returns a fixed rejection message. Planning output is charged to the shared budget and is not shown as an assistant message. Multiple tool actions per message are supported within shared budgets. The database upgrades the previous unique run constraint while preserving call IDs and dependent notes/approvals. See [Agent execution loop](agent-loop.md). Document questions add retrieval. A structured tool request follows load context, authorization, tool execution if permitted, local result formatting, and save response. Rejected tool requests skip execution and return a rejection message.
 
 Runs use a server-derived workspace/conversation/run checkpoint identifier. Initial context comes from the latest 40 saved conversation messages, plus the current agent configuration and selected knowledge sources. Per-run threads prevent an old cancellation or pending interruption from interfering with the next conversation turn. The application message history remains durable; older messages are retained but are not summarized automatically.
 
@@ -38,7 +38,7 @@ Changing policy invalidates the old authorization context. Cancel the paused run
 | Limit | Default | Meaning |
 | --- | --- | --- |
 | Execution steps | 12 | Count node attempts, including an approval node replayed on resume |
-| Tool calls | 3 | Upper bound on distinct calls; the current interface proposes one per run |
+| Tool calls | 3 | Upper bound on distinct calls; the automatic loop can propose several per run |
 | Estimated tokens | 12,000 | Character-based estimate of instructions, bounded history, tool arguments, source/result context, and streamed output |
 | Output characters | 16,000 | Cumulative emitted output, including work replayed during recovery |
 | Active duration | 60 seconds | Cooperative execution time, excluding approval waiting and server downtime |

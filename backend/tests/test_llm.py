@@ -53,6 +53,25 @@ def test_auto_routes_simple_and_complex_requests_and_uses_headers_not_url_keys()
     finally: adapter.close()
 
 
+@pytest.mark.parametrize("provider",["groq","gemini"])
+def test_decisions_request_json_mode_without_affecting_normal_answers(provider):
+    payloads=[]
+    def handler(request):
+        payloads.append(json.loads(request.content))
+        return groq('{"tool":null}') if provider=="groq" else gemini('{"tool":null}')
+    adapter=router(handler)
+    try:
+        assert ask(adapter,mode=provider,json_mode=True)=='{"tool":null}'
+        ask(adapter,mode=provider)
+        if provider=="groq":
+            assert payloads[0]['response_format']=={'type':'json_object'}
+            assert 'response_format' not in payloads[1]
+        else:
+            assert payloads[0]['generationConfig']['responseMimeType']=='application/json'
+            assert 'responseMimeType' not in payloads[1]['generationConfig']
+    finally: adapter.close()
+
+
 def test_429_uses_retry_after_falls_back_and_reenables_after_cooldown():
     tick=[100.0]; calls=[]; events=[]
     def handler(request):

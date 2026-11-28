@@ -145,9 +145,6 @@ function Auth({ onAuthenticated, initialRegister = true }: { onAuthenticated: ()
       </aside>
       <main className="auth-main">
         <div className="auth-form">
-          <span className="pill">
-            <Sparkles size={14} /> Stage 5 · Local development
-          </span>
           <h2>{register ? "Your workspace starts here." : "Welcome back."}</h2>
           <p>
             {register
@@ -676,9 +673,23 @@ export default function App() {
         setStep("Connection interrupted. Reconnecting…");
       }
     };
+    // A terminal event can be missed during a connection interruption. Check
+    // durable status too, so the composer cannot remain stuck on a lost stream.
+    let checkingStatus = false;
+    const timer = window.setInterval(async () => {
+      if (finished || checkingStatus || settling) return;
+      checkingStatus = true;
+      try {
+        const run = await api<Run>(`/runs/${runId}`);
+        if (!finished && ["completed", "failed", "cancelled"].includes(run.status)) await settle();
+      } catch {
+        if (!finished) setStep("Connection interrupted. Reconnecting…");
+      } finally {checkingStatus = false;}
+    }, 3000);
     return () => {
       finished = true;
       source.close();
+      window.clearInterval(timer);
     };
   }, [runId, conversationId, loadResources]);
 
@@ -1148,6 +1159,11 @@ export default function App() {
                           </div>
                           <p>{message.content}</p>
                           <MessageFiles files={message.files}/>
+                          {message.run && ["failed", "cancelled"].includes(message.run.status) && (
+                            <div className="form-error" role="alert">
+                              {message.run.status === "failed" ? `Response failed: ${message.run.error || "The response could not be completed."}` : "Response stopped. Any completed tool actions are preserved."}
+                            </div>
+                          )}
                           <WebSources sources={message.web_sources}/>
                           {!!message.citations?.length && (
                             <SourceCitations citations={message.citations} />

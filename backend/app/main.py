@@ -36,7 +36,7 @@ from .database import Team, WebSource, DeletedConversation
 from .chat_deletion import delete_chat
 from .database import ChatFile
 from .chat_files import FileInput, prepare_files, file_metadata, MAX_TOTAL, MAX_TEXT
-from .web_search import search_web, search_instructions, validate_web_citations, SearchError
+from .web_search import search_web, search_instructions, validate_web_citations, web_excerpt_fallback, SearchError
 from .tools import harness_details, policy_data, validate_request
 from .llm import ProviderRouter
 from .runtime import MockModel, build_graph, checkpoint_store, event, execute_run, recover_interrupted
@@ -296,7 +296,10 @@ def create_app(settings: Settings | None = None, model=None):
             else:
                 answer = responder.respond(messages, "Agent-360", instructions)
             if web_sources:
-                validate_web_citations(answer, web_sources)
+                try:
+                    validate_web_citations(answer, web_sources)
+                except SearchError:
+                    answer = web_excerpt_fallback(web_sources)
         except (LLMError, SearchError) as exc:
             raise HTTPException(503, str(exc)) from None
         return {"content": answer, "web_sources": web_sources}
@@ -404,6 +407,10 @@ def create_app(settings: Settings | None = None, model=None):
             output.append({"web_sources":web_sources, "id": message.id, "role": message.role, "content": message.content, "created_at": message.created_at, "citations": [{**{k: getattr(c, k) for k in ("number", "document_id", "chunk_id", "name", "version", "page")}, "available": status == "ready" and c.version == version} for c, status, version in citations]})
         for message in output:
             message["files"] = [file_metadata(row) for row in db.scalars(select(ChatFile).where(ChatFile.message_id==message["id"]))]
+            if message["role"] == "user":
+                run = db.scalar(select(Run).where(Run.id == message["id"], Run.conversation_id == conversation_id))
+                if run:
+                    message["run"] = {"id":run.id, "status":run.status, "error":run.error}
         return {**conversation_data(conversation), "messages": output}
 
     @app.get("/api/v1/chat/files/{file_id}")
