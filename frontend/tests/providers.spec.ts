@@ -1,0 +1,30 @@
+import {expect,test} from '@playwright/test';
+
+test('configure automatic provider routing and show setup errors without using secrets',async ({page})=>{
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Sign up', exact: true }).click();
+  await page.getByLabel('Your name').fill('Provider Tester');
+  await page.getByLabel('Email address').fill(`providers-${Date.now()}@example.test`);
+  await page.getByLabel('Password',{exact:true}).fill('test-password-123');
+  await page.getByRole('button',{name:'Create workspace',exact:true}).click();
+  await page.getByRole('button',{name:'Configure selected agent',exact:true}).click();
+  const dialog=page.getByRole('dialog');
+  await dialog.getByLabel('Model',{exact:true}).selectOption('auto');
+  await dialog.getByRole('button',{name:'Save changes',exact:true}).click();
+  if (await page.getByRole('button',{name:'Session settings',exact:true}).getAttribute('aria-expanded') === 'false') await page.getByRole('button',{name:'Session settings',exact:true}).click();
+  await expect(page.locator('.model-card')).toContainText('Auto · Groq / Gemini');
+  await page.reload();
+  await page.getByRole('button',{name:'Configure selected agent',exact:true}).click();
+  await expect(dialog.getByLabel('Model',{exact:true})).toHaveValue('auto');
+  await dialog.getByRole('button',{name:'Close agent configuration',exact:true}).click();
+  await page.getByLabel('Message your agent',{exact:true}).fill('Hello from provider configuration test');
+  await page.getByRole('button',{name:'Send message',exact:true}).click();
+  await expect(page.getByRole('alert')).toContainText('External LLMs are disabled');
+  const response=await page.request.get('/api/v1/llm/providers');
+  expect((await response.json()).enabled).toBe(false);
+  await page.getByRole('button',{name:'Configure selected agent',exact:true}).click();
+  await dialog.getByLabel('Model',{exact:true}).selectOption('mock-local');
+  await dialog.getByRole('button',{name:'Save changes',exact:true}).click();
+  if (await page.getByRole('button',{name:'Session settings',exact:true}).getAttribute('aria-expanded') === 'false') await page.getByRole('button',{name:'Session settings',exact:true}).click();
+  await expect(page.locator('.model-card')).toContainText('Local mock');
+});

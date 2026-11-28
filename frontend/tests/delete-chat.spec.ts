@@ -1,0 +1,33 @@
+import {expect,test} from '@playwright/test';
+
+test('delete a chat from its history menu, confirm, and retain separate memory',async ({page}) => {
+  await page.goto('/');
+  await page.getByRole('button',{name:'Sign up',exact:true}).click();
+  await page.getByLabel('Your name').fill('Delete Tester');
+  await page.getByLabel('Email address').fill(`delete-${Date.now()}@example.test`);
+  await page.getByLabel('Password',{exact:true}).fill('test-password-123');
+  await page.getByRole('button',{name:'Create workspace',exact:true}).click();
+  await page.getByLabel('Message your agent').fill('My name is Aria');
+  await page.getByRole('button',{name:'Send message',exact:true}).click();
+  await expect(page.locator('.message.assistant')).toBeVisible();
+  await expect(page.locator('.chat-agent')).toContainText('Ready when you are');
+  await page.setViewportSize({width:390,height:844});
+  await page.getByRole('button',{name:'Open navigation',exact:true}).click();
+  await page.getByRole('button',{name:'Chat options: My name is Aria',exact:true}).click();
+  await page.getByRole('menuitem',{name:'Delete chat',exact:true}).click();
+  const dialog=page.getByRole('alertdialog');
+  await expect(dialog).toContainText('Saved memories and notes remain');
+  await dialog.getByRole('button',{name:'Cancel',exact:true}).click();
+  await expect(page.locator('.conversation-link')).toHaveCount(1);
+  await page.getByRole('button',{name:'Chat options: My name is Aria',exact:true}).click();
+  await page.getByRole('menuitem',{name:'Delete chat',exact:true}).click();
+  await page.screenshot({path:'/tmp/agent360-delete-chat-confirm.png',fullPage:true});
+  await dialog.getByRole('button',{name:'Delete chat',exact:true}).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.locator('.conversation-link')).toHaveCount(0);
+  await page.reload();
+  await expect(page.locator('.message')).toHaveCount(0);
+  await page.getByLabel('Message your agent').fill('What is my name?');
+  await page.getByRole('button',{name:'Send message',exact:true}).click();
+  await expect(page.locator('.message.assistant')).toContainText('Aria');
+});

@@ -1,0 +1,15 @@
+# Files in chat
+
+In a signed-in chat, click **Files**, choose local files, type your question and send. The page stays in chat. Pending attachments show filenames and image thumbnails; use their × buttons to remove them before sending. Choosing an image switches a text-only or local mock selection to Auto. The file picker reads selected files locally; the files are uploaded only when the message is sent. Send waits while files are being read.
+
+Supported files: PNG, JPEG, WebP, PDF with selectable text, and UTF-8 TXT, Markdown, CSV, JSON, Python, JavaScript, TypeScript/TSX, JSX, HTML, CSS, logs, YAML, XML and SQL. Up to three files per message, 4 MiB per file. A conversation holds at most 8 MiB of attachments and three images; extracted text across its files must fit within 24,000 characters. Longer documents belong in Knowledge. Encrypted/unreadable PDFs, scanned PDFs needing OCR, binary text, and unsupported formats show an actionable error. DOCX, spreadsheets, audio and video are not included.
+
+Text and PDF content is extracted locally and sent as reference data with the user's question. Images use Gemini inline image parts. Auto routes conversations containing images to Gemini and never silently falls back to the configured text-only Groq model. Image questions require an available Gemini model/key; live access has not been tested. Text files work with either configured provider. Local mock mode shows extracted file previews rather than generated answers. Image input is charged a fixed local estimate of 1,024 tokens per image for budget controls; actual provider usage varies.
+
+Files are stored in the application's new `chat_files` table, tied to the user message. Original files and extracted text are separate from message text. Authenticated file reads verify workspace ownership, force non-images to download, and prevent caching. Filenames and thumbnails appear on sent messages and survive refresh. Attachments travel with their original message within the existing 40-message model history, so follow-up questions can use them while that message remains in context. Attachment contents are not captured as personal memories. Deleting a chat removes its file records and checkpoints along with its messages.
+
+Files are independent of the saved Knowledge base: attaching a file does not index it or select it on the Knowledge page. The Knowledge toggle keeps its existing meaning. Guest chat remains text and web search only.
+
+The run API accepts up to three `{name, data}` entries in `files`, where `data` is base64. Validation happens before creating the run or user message; totals, file signatures, text encoding and extraction are checked on the server. `GET /api/v1/chat/files/{id}` serves authorized originals. Run configuration and status do not include file data. Existing installations create the additive table during normal startup.
+
+Implementation reference: [Gemini content and inline media](https://aistudio.google.com/api-reference/generate-content#Resource:Content).
